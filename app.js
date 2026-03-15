@@ -1058,6 +1058,7 @@ function renderPayment() {
           <div class="txn-input-group">
             <label>Transaction ID <span style="color:var(--accent-warm);">*</span></label>
             <input type="text" id="txnId" placeholder="Enter Transaction ID (12 characters)" required maxlength="15">
+            <span class="error-msg" id="txnId_err"></span>
           </div>
 
           <button class="btn-submit" id="btnSubmit" disabled>
@@ -1073,10 +1074,19 @@ function initPaymentForm() {
   initNavbar();
   const txnInput = document.getElementById('txnId');
   const submitBtn = document.getElementById('btnSubmit');
+  const errorEl = document.getElementById('txnId_err');
   if (!txnInput || !submitBtn) return;
 
   txnInput.addEventListener('input', () => {
-    submitBtn.disabled = txnInput.value.trim().length === 0;
+    const value = txnInput.value.trim();
+    // Basic client-side validation: 10–20 allowed characters
+    const valid = /^[A-Za-z0-9\-]{10,20}$/.test(value);
+    submitBtn.disabled = !valid;
+    if (errorEl) {
+      errorEl.textContent = valid || value.length === 0
+        ? ''
+        : 'Enter a valid transaction ID (10–20 letters/numbers).';
+    }
   });
 
   submitBtn.addEventListener('click', async () => {
@@ -1108,7 +1118,11 @@ function initPaymentForm() {
       sessionStorage.setItem('successTeam', data.teamName);
       window.location.hash = '#/success';
     } catch (err) {
-      alert('Error: ' + err.message + '\nPlease try again.');
+      if (errorEl) {
+        errorEl.textContent = 'Error submitting registration: ' + err.message;
+      } else {
+        alert('Error: ' + err.message + '\nPlease try again.');
+      }
       submitBtn.disabled = false;
       submitBtn.textContent = 'Submit Registration';
     }
@@ -1172,6 +1186,7 @@ function renderProblemSelection() {
 
         <!-- Problem Statements (hidden until verified) -->
         <div id="problemsSection" style="display:none;">
+          <div class="error-msg" id="psGlobalError" style="margin-bottom:16px;text-align:center;"></div>
           <div class="ps-team-info" id="psTeamInfo"></div>
 
           <div class="ps-track">
@@ -1239,6 +1254,7 @@ function initProblemSelection() {
   const modalProblemName = document.getElementById('modalProblemName');
   const btnCancel = document.getElementById('btnCancelSelect');
   const btnConfirm = document.getElementById('btnConfirmSelect');
+  const globalErrorEl = document.getElementById('psGlobalError');
 
   if (!btnVerify) return;
 
@@ -1289,6 +1305,9 @@ function initProblemSelection() {
 
     } catch (err) {
       errEl.textContent = 'Error verifying team: ' + err.message;
+      if (globalErrorEl) {
+        globalErrorEl.textContent = 'Unable to verify team right now. Please retry in a moment or contact coordinators.';
+      }
       btnVerify.textContent = 'Verify Team';
       btnVerify.disabled = false;
     }
@@ -1356,7 +1375,11 @@ function initProblemSelection() {
         </div>`;
 
     } catch (err) {
-      alert('Error: ' + err.message);
+      if (globalErrorEl) {
+        globalErrorEl.textContent = 'Could not save your selection: ' + err.message;
+      } else {
+        alert('Error: ' + err.message);
+      }
       btnConfirm.disabled = false;
       btnConfirm.textContent = 'Confirm';
     }

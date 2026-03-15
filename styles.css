@@ -539,6 +539,18 @@ textarea {
   box-shadow: 0 16px 50px rgba(155, 122, 232, 0.45);
 }
 
+/* Accessible focus outlines for key interactive elements */
+.btn-primary:focus-visible,
+.btn-submit:focus-visible,
+.btn-proceed:focus-visible,
+.nav-cta:focus-visible,
+.ps-select-btn:focus-visible,
+.btn-outline:focus-visible,
+.navbar .nav-links a:focus-visible {
+  outline: 2px solid var(--accent-3);
+  outline-offset: 3px;
+}
+
 /* ── Hero Stats — pill style ──────────────────────── */
 .hero-stats {
   display: flex;
@@ -613,6 +625,23 @@ textarea {
   50% {
     transform: rotate(45deg) translate(8px, 8px);
     opacity: 0.8;
+  }
+}
+
+/* Respect reduced motion preferences for heavy animations */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  #cosmicCanvas,
+  .bg-particles,
+  .hero-logo-ring,
+  .hero-logo-glow {
+    animation: none !important;
   }
 }
 

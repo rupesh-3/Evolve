@@ -8,6 +8,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const xssClean = require('xss-clean');
 const { appendRegistration, getRow, getAllRows, updateProblemSelection, getConfirmedTeams } = require('./sheets');
 const { sendTicketEmails, sendProblemReleaseEmails } = require('./email');
 
@@ -33,8 +34,53 @@ const registerLimiter = rateLimit({
     legacyHeaders: false,
 });
 
-app.use(cors());
-app.use(express.json());
+// CORS: restrict to known origins (comma-separated list in ALLOWED_ORIGINS or sensible defaults)
+const allowedOriginsEnv = process.env.ALLOWED_ORIGINS;
+const defaultOrigins = ['http://localhost:3000', 'http://localhost:5173', 'http://127.0.0.1:3000'];
+const allowedOrigins = allowedOriginsEnv
+    ? allowedOriginsEnv.split(',').map(o => o.trim()).filter(Boolean)
+    : defaultOrigins;
+
+app.use(cors({
+    origin(origin, callback) {
+        // Allow non-browser clients or same-origin requests with no origin header
+        if (!origin) return callback(null, true);
+        if (allowedOrigins.includes(origin)) return callback(null, true);
+        return callback(new Error('Not allowed by CORS'), false);
+    }
+}));
+app.use(express.json({ limit: '100kb' }));
+app.use(xssClean());
+
+// Helper to standardize error responses
+function sendError(res, status, message, code) {
+    return res.status(status).json({
+        success: false,
+        message,
+        ...(code ? { code } : {})
+    });
+}
+
+// Basic input sanitizers / validators
+function safeText(value, maxLen = 100) {
+    if (typeof value !== 'string') return '';
+    return value.trim().slice(0, maxLen);
+}
+
+function isValidEmail(value) {
+    if (typeof value !== 'string') return false;
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
+function isValidPhone(value) {
+    if (typeof value !== 'string') return false;
+    return /^[0-9]{10}$/.test(value.trim());
+}
+
+function isValidTxnId(value) {
+    if (typeof value !== 'string') return false;
+    return /^[A-Za-z0-9\-]{10,20}$/.test(value.trim());
+}
 
 // ── Serve static frontend files ──────────────────────
 app.use(express.static(path.join(__dirname, '..')));
@@ -51,32 +97,54 @@ app.post('/api/register', registerLimiter, async (req, res) => {
 
         // Validate required fields
         if (!teamName || !college || !transactionId) {
-            return res.status(400).json({
-                success: false,
-                message: 'Team name, college, and transaction ID are required.',
-            });
+            return sendError(res, 400, 'Team name, college, and transaction ID are required.', 'MISSING_FIELDS');
+        }
+
+        if (!isValidTxnId(transactionId)) {
+            return sendError(res, 400, 'Invalid transaction ID format.', 'INVALID_TRANSACTION_ID');
         }
 
         if (!participants || participants.length < 2) {
-            return res.status(400).json({
-                success: false,
-                message: 'At least 2 participants are required.',
-            });
+            return sendError(res, 400, 'At least 2 participants are required.', 'NOT_ENOUGH_PARTICIPANTS');
         }
 
         // Validate mandatory participants (first 2)
         for (let i = 0; i < 2; i++) {
             const p = participants[i];
             if (!p || !p.name || !p.reg || !p.phone || !p.email) {
-                return res.status(400).json({
-                    success: false,
-                    message: `Participant ${i + 1} must have all fields filled (name, register number, phone, email).`,
-                });
+                return sendError(
+                    res,
+                    400,
+                    `Participant ${i + 1} must have all fields filled (name, register number, phone, email).`,
+                    'PARTICIPANT_INCOMPLETE'
+                );
+            }
+
+            // Server-side format checks
+            if (!isValidPhone(p.phone)) {
+                return sendError(res, 400, `Participant ${i + 1} has invalid phone number.`, 'INVALID_PHONE');
+            }
+            if (!isValidEmail(p.email)) {
+                return sendError(res, 400, `Participant ${i + 1} has invalid email address.`, 'INVALID_EMAIL');
             }
         }
 
+        const cleanTeamName = safeText(teamName, 80);
+        const cleanCollege = safeText(college, 120);
+        const cleanParticipants = participants.map(p => ({
+            name: safeText(p.name, 80),
+            reg: safeText(p.reg, 40),
+            phone: safeText(p.phone, 20),
+            email: safeText(p.email, 120),
+        }));
+
         // Append to Google Sheets
-        const result = await appendRegistration(req.body);
+        const result = await appendRegistration({
+            teamName: cleanTeamName,
+            college: cleanCollege,
+            participants: cleanParticipants,
+            transactionId: transactionId.trim(),
+        });
 
         console.log(`✅ Team "${teamName}" registered (row ${result.rowIndex})`);
 
@@ -89,14 +157,11 @@ app.post('/api/register', registerLimiter, async (req, res) => {
         console.error('❌ Registration error:', error.message);
         
         // Pass known validation errors to the client
-        const errorMessage = error.message.includes('already registered') 
-            ? error.message 
+        const errorMessage = error.message.includes('already registered')
+            ? error.message
             : 'Server error during registration. Please try again.';
 
-        res.status(500).json({
-            success: false,
-            message: errorMessage,
-        });
+        return sendError(res, 500, errorMessage, 'REGISTER_SERVER_ERROR');
     }
 });
 
@@ -109,18 +174,12 @@ app.post('/api/send-ticket', async (req, res) => {
         const { rowIndex } = req.body;
 
         if (!rowIndex) {
-            return res.status(400).json({
-                success: false,
-                message: 'Row index is required.',
-            });
+            return sendError(res, 400, 'Row index is required.', 'MISSING_ROW_INDEX');
         }
 
         const data = await getRow(rowIndex);
         if (!data) {
-            return res.status(404).json({
-                success: false,
-                message: 'Registration not found.',
-            });
+            return sendError(res, 404, 'Registration not found.', 'REGISTRATION_NOT_FOUND');
         }
 
         await sendTicketEmails(data);
@@ -133,10 +192,7 @@ app.post('/api/send-ticket', async (req, res) => {
         });
     } catch (error) {
         console.error('❌ Email error:', error.message);
-        res.status(500).json({
-            success: false,
-            message: 'Failed to send ticket email: ' + error.message,
-        });
+        return sendError(res, 500, 'Failed to send ticket email: ' + error.message, 'SEND_TICKET_ERROR');
     }
 });
 
@@ -150,10 +206,7 @@ app.get('/api/registrations', async (req, res) => {
         res.json({ success: true, data: rows });
     } catch (error) {
         console.error('❌ Fetch error:', error.message);
-        res.status(500).json({
-            success: false,
-            message: 'Failed to fetch registrations.',
-        });
+        return sendError(res, 500, 'Failed to fetch registrations.', 'FETCH_REGISTRATIONS_ERROR');
     }
 });
 
@@ -166,19 +219,13 @@ app.post('/api/select-problem', async (req, res) => {
         const { teamName, problemId } = req.body;
 
         if (!teamName || !problemId) {
-            return res.status(400).json({
-                success: false,
-                message: 'Team name and problem ID are required.',
-            });
+            return sendError(res, 400, 'Team name and problem ID are required.', 'MISSING_FIELDS');
         }
 
-        const result = await updateProblemSelection(teamName, problemId);
+        const result = await updateProblemSelection(safeText(teamName, 80), safeText(problemId, 20));
 
         if (!result.success) {
-            return res.status(400).json({
-                success: false,
-                message: result.message,
-            });
+            return sendError(res, 400, result.message, 'PROBLEM_SELECTION_ERROR');
         }
 
         console.log(`🎯 Team "${teamName}" selected problem: ${problemId} (row ${result.rowIndex})`);
@@ -189,10 +236,7 @@ app.post('/api/select-problem', async (req, res) => {
         });
     } catch (error) {
         console.error('❌ Problem selection error:', error.message);
-        res.status(500).json({
-            success: false,
-            message: 'Failed to select problem statement.',
-        });
+        return sendError(res, 500, 'Failed to select problem statement.', 'PROBLEM_SELECTION_SERVER_ERROR');
     }
 });
 
@@ -204,10 +248,7 @@ app.post('/api/notify-problems-released', async (req, res) => {
     try {
         const adminSecret = req.headers['x-admin-secret'];
         if (!process.env.ADMIN_SECRET || adminSecret !== process.env.ADMIN_SECRET) {
-            return res.status(403).json({
-                success: false,
-                message: 'Forbidden. Admin secret missing or invalid.',
-            });
+            return sendError(res, 403, 'Forbidden. Admin access required.', 'FORBIDDEN');
         }
 
         const confirmed = await getConfirmedTeams();
@@ -234,10 +275,7 @@ app.post('/api/notify-problems-released', async (req, res) => {
         });
     } catch (error) {
         console.error('❌ Notification error:', error.message);
-        res.status(500).json({
-            success: false,
-            message: 'Failed to send notifications: ' + error.message,
-        });
+        return sendError(res, 500, 'Failed to send notifications: ' + error.message, 'NOTIFY_PROBLEMS_ERROR');
     }
 });
 
